@@ -39,34 +39,12 @@ const wireutil = {
             })
         })
     },
-    /**
-     * @deprecated Do not use raw envelope with a message. Use `pack` for type safety
-     */
-    envelope(message: object) {
-        return this.oldSend(message)
-    },
-    // envelope(Message.create({...})) // <- forbidden - no way to extract the type
-    // envelope(new wire.Message(...))
-
     pack<T extends object>(messageType: MessageType<T>, message: T, channel: string | undefined = undefined) {
         return Envelope.toBinary({ message: Any.pack(message, messageType), channel} )
     },
 
-    tr<T extends object>(channel: string, messageType: MessageType<T>, message: T) {
+    transaction<T extends object>(channel: string, messageType: MessageType<T>, message: T) {
         return Envelope.toBinary({ message: Any.pack(message, messageType), channel} )
-    },
-
-    /**
-     * @deprecated Use `tr` for type safety
-     */
-    transaction(channel: string, message: object) {
-        return this.oldSend(message, channel)
-    },
-
-    oldSend(message: object, channel: string | undefined = undefined) {
-        // @ts-expect-error
-        const messageType = message.__proto__.constructor.type as MessageType<object>
-        return this.pack(messageType, message, channel)
     },
 
     reply(source: string) {

@@ -72,25 +72,38 @@ export default (async(options: Options) => {
         ])
     }
 
-    const WDA = new WebDriverAgent({
+    let WDA = new WebDriverAgent({
         device: {udid: options.serial},
         realDevice: !options.isSimulator,
         wdaRemotePort: options.wdaPort,
         wdaConnectionTimeout: 60_000,
         wdaLaunchTimeout: 60_000,
-        prebuildWDA: true,
+        prebuildWDA: false,
         usePrebuiltWDA: false,
         mjpegServerPort: options.mjpegPort,
-        usePreinstalledWDA: false,
+        usePreinstalledWDA: true,
         allowProvisioningDeviceRegistration: true,
         showXcodeLog: true,
-        updatedWDABundleId: 'com.dhub.WebDriverAgentRunner'
+        updatedWDABundleId: 'com.kkoriev.WebDriverAgentRunner'
     })
 
     lifecycle.observe(async() => {
         await WDA.quit()
         await stopPortForwarding()
     })
+
+    const quickCheckWDA = async() => {
+        try {
+            const controller = new AbortController()
+            const timeoutId = setTimeout(() => controller.abort(), 5000)
+            const response = await fetch(`http://${options.wdaHost}:${options.wdaPort}/status`, { signal: controller.signal })
+            clearTimeout(timeoutId)
+            const res = await response.json()
+            return res?.value?.state === 'success'
+        } catch (e) {
+            return false
+        }
+    }
 
     const waitWDA = async(attempts = 100) => {
         try {
@@ -111,8 +124,29 @@ export default (async(options: Options) => {
     }
 
     try {
-        await WDA.setupCaching()
-        await WDA.launch(options.provider)
+        if (!await quickCheckWDA()) {
+            await WDA.setupCaching()
+            try {
+                await WDA.launch(options.provider)
+            } catch {
+                WDA = new WebDriverAgent({
+                    device: {udid: options.serial},
+                    realDevice: !options.isSimulator,
+                    wdaRemotePort: options.wdaPort,
+                    wdaConnectionTimeout: 60_000,
+                    wdaLaunchTimeout: 60_000,
+                    prebuildWDA: true,
+                    usePrebuiltWDA: false,
+                    mjpegServerPort: options.mjpegPort,
+                    usePreinstalledWDA: false,
+                    allowProvisioningDeviceRegistration: true,
+                    showXcodeLog: true,
+                    updatedWDABundleId: 'com.kkoriev.WebDriverAgentRunner'
+                })
+                await WDA.setupCaching()
+                await WDA.launch(options.provider)
+            }
+        }
         await new Promise(r => setTimeout(r, 5000))
         await waitWDA()
     } catch (e: any) {

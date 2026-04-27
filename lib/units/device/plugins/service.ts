@@ -1,6 +1,6 @@
 import util from 'util'
 import syrup from '@devicefarmer/stf-syrup'
-import wire from '../../../wire/index.js'
+// import wire from '../../../wire/index.js'
 import wireutil from '../../../wire/util.js'
 import devutil from '../../../util/devutil.js'
 import keyutil from '../../../util/keyutil.js'
@@ -23,7 +23,12 @@ import {
     KeyPressMessage,
     TypeMessage,
     RotateMessage,
-    UnlockDeviceMessage
+    UnlockDeviceMessage,
+    AirplaneModeEvent,
+    BatteryEvent,
+    ConnectivityEvent,
+    PhoneStateEvent,
+    RotationEvent
 } from "../../../wire/wire.js";
 
 interface Service {
@@ -160,7 +165,8 @@ export default syrup.serial()
                 message = apk.wire.AirplaneModeEvent.decode(envelope.message) as any
                 push.send([
                     wireutil.global,
-                    wireutil.envelope(new wire.AirplaneModeEvent(options.serial, message.enabled))
+                    wireutil.pack(AirplaneModeEvent, {serial: options.serial, enabled: message.enabled}, wireutil.global)
+                    // wireutil.envelope(new wire.AirplaneModeEvent(options.serial, message.enabled))
                 ])
                 plugin.emit('airplaneModeChange', message)
                 break
@@ -168,7 +174,8 @@ export default syrup.serial()
                 message = apk.wire.BatteryEvent.decode(envelope.message)
                 push.send([
                     wireutil.global,
-                    wireutil.envelope(new wire.BatteryEvent(options.serial, message.status, message.health, message.source, message.level, message.scale, message.temp, message.voltage))
+                    wireutil.pack(BatteryEvent, {serial: options.serial, status: message.status, health: message.health, source: message.source, level: message.level, scale: message.scale, temp: message.temp, voltage: message.voltage}, wireutil.global)
+                    // wireutil.envelope(new wire.BatteryEvent(options.serial, message.status, message.health, message.source, message.level, message.scale, message.temp, message.voltage))
                 ])
                 plugin.emit('batteryChange', message)
                 break
@@ -180,7 +187,7 @@ export default syrup.serial()
                 message = apk.wire.ConnectivityEvent.decode(envelope.message)
                 push.send([
                     wireutil.global,
-                    wireutil.envelope(new wire.ConnectivityEvent(options.serial, message.connected, message.type, message.subtype, message.failover, message.roaming))
+                    wireutil.pack(ConnectivityEvent, {serial: options.serial, connected: message.connected, type: message.type, subtype: message.subtype, failover: message.failover, roaming: message.roaming}, wireutil.global)
                 ])
                 plugin.emit('connectivityChange', message)
                 break
@@ -188,7 +195,7 @@ export default syrup.serial()
                 message = apk.wire.PhoneStateEvent.decode(envelope.message)
                 push.send([
                     wireutil.global,
-                    wireutil.envelope(new wire.PhoneStateEvent(options.serial, message.state, message.manual, message.operator))
+                    wireutil.pack(PhoneStateEvent, {serial: options.serial, state: message.state, manual: message.manual, operator: message.operator}, wireutil.global)
                 ])
                 plugin.emit('phoneStateChange', message)
                 break
@@ -196,7 +203,7 @@ export default syrup.serial()
                 message = apk.wire.RotationEvent.decode(envelope.message)
                 push.send([
                     wireutil.global,
-                    wireutil.envelope(new wire.RotationEvent(options.serial, message.rotation))
+                    wireutil.pack(RotationEvent, {serial: options.serial, rotation: message.rotation}, wireutil.global)
                 ])
                 plugin.emit('rotationChange', message)
                 break

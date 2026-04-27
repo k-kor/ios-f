@@ -2,7 +2,7 @@
 * Copyright 2019 contains code contributed by Orange SA, authors: Denis Barbaron - Licensed under the Apache license 2.0
 **/
 
-import http from 'http'
+import http, {type IncomingMessage} from 'http'
 import util from 'util'
 import Promise from 'bluebird'
 import _ from 'lodash'
@@ -10,7 +10,6 @@ import postmanRequest from 'postman-request'
 import {Adb} from '@u4/adbkit'
 import {v4 as uuidv4} from 'uuid'
 import logger from '../../util/logger.js'
-import wire from '../../wire/index.js'
 import wireutil from '../../wire/util.js'
 import {WireRouter} from '../../wire/router.js'
 import datautil from '../../util/datautil.js'
@@ -20,9 +19,20 @@ import ip from './middleware/remote-ip.js'
 import auth from './middleware/auth.js'
 import * as jwtutil from '../../util/jwtutil.js'
 import * as apiutil from '../../util/apiutil.js'
-import {Server} from 'socket.io'
+import {Server, Socket} from 'socket.io'
 import db from '../../db/index.js'
+import {type SocketWrapper} from '../../util/zmqutil.js'
 import EventEmitter from 'events'
+
+type WebsocketRequest = IncomingMessage & {
+    ip?: string
+    user?: any
+    internalJwt?: string
+}
+
+type WebsocketSocket = Socket & {
+    request: WebsocketRequest
+}
 import generateToken from '../api/helpers/generateToken.js'
 import {
     UpdateAccessTokenMessage,
@@ -60,12 +70,75 @@ import {
     UpdateRemoteConnectUrl,
     KeyDownMessage,
     KeyUpMessage,
-    KeyPressMessage
+    KeyPressMessage,
+    AdbKeysUpdatedMessage,
+    ShellCommandMessage,
+    ShellKeepAliveMessage,
+    TouchDownMessage,
+    TouchMoveMessage,
+    TouchMoveIosMessage,
+    TapDeviceTreeElement,
+    TouchUpMessage,
+    TouchCommitMessage,
+    TouchResetMessage,
+    GestureStartMessage,
+    GestureStopMessage,
+    TypeMessage,
+    RotateMessage,
+    ChangeQualityMessage,
+    AirplaneSetMessage,
+    PasteMessage,
+    CopyMessage,
+    PhysicalIdentifyMessage,
+    RebootMessage,
+    AccountCheckMessage,
+    AccountRemoveMessage,
+    AccountAddMenuMessage,
+    AccountAddMessage,
+    AccountGetMessage,
+    SdStatusMessage,
+    RingerSetMessage,
+    RingerGetMessage,
+    WifiSetEnabledMessage,
+    WifiGetStatusMessage,
+    BluetoothSetEnabledMessage,
+    BluetoothGetStatusMessage,
+    BluetoothCleanBondedMessage,
+    GroupMessage,
+    OwnerMessage,
+    UngroupMessage,
+    GetIosTreeElements,
+    InstallMessage,
+    UninstallMessage,
+    UninstallIosMessage,
+    LaunchDeviceApp,
+    GetInstalledApplications,
+    KillDeviceApp,
+    TerminateDeviceApp,
+    GetAppAssetsList,
+    GetAppAsset,
+    GetAppHTML,
+    GetAppInspectServerUrl,
+    UnlockDeviceMessage,
+    ForwardTestMessage,
+    ForwardCreateMessage,
+    ForwardRemoveMessage,
+    LogcatStartMessage,
+    LogcatStopMessage,
+    ConnectStartMessage,
+    ConnectStopMessage,
+    BrowserOpenMessage,
+    BrowserClearMessage,
+    StoreOpenMessage,
+    DashboardOpenMessage,
+    ScreenCaptureMessage,
+    FileSystemGetMessage,
+    FileSystemListMessage
 } from '../../wire/wire.js'
 import AllModel from '../../db/models/all/index.js'
 import UserModel from '../../db/models/user/index.js'
 const request = Promise.promisifyAll(postmanRequest)
-export default (async function(options) {
+export default (async function(options: any) {
     const log = logger.createLogger('websocket')
     const server = http.createServer()
 
@@ -78,18 +151,24 @@ export default (async function(options) {
 
     const channelRouter = new EventEmitter()
     const {
-        sub
-        , subdev
-        , push
-        , pushdev
+        sub,
+        subdev,
+        push,
+        pushdev
     } = await db.createZMQSockets({...options.endpoints}, log)
     await db.connect({push, pushdev, channelRouter})
 
+    if (!sub) {
+        throw new Error('Missing ZMQ sub socket')
+    }
+
+    const subSocket = sub
+
     ;[wireutil.global].forEach(function(channel) {
         log.info('Subscribing to permanent webosocket channel "%s"', channel)
-        sub.subscribe(channel)
+        subSocket.subscribe(channel)
     })
-    sub.on('message', function(channel, data) {
+    subSocket.on('message', function(channel: string, data: any) {
         channelRouter.emit(channel.toString(), channel, data)
     })
 
@@ -103,55 +182,53 @@ export default (async function(options) {
         }
     }))
     io.use(auth({secret: options.secret}))
-    io.on('connection', function(socket) {
-        const req = socket.request
+    io.on('connection', function(socket: WebsocketSocket) {
+        const req = socket.request as WebsocketRequest
 
-        // @ts-ignore
         const {user} = req
-        const channels = []
+        const channels: string[] = []
 
-        // @ts-ignore
         user.ip = socket.handshake.query.uip || req.ip
         socket.emit('socket.ip', user.ip)
-        function joinChannel(channel) {
+        function joinChannel(channel: string) {
             channels.push(channel)
             log.info('Subscribing to permanent websocket joinChannel channel "%s"', channel)
             channelRouter.on(channel, messageListener)
-            sub.subscribe(channel)
+            subSocket.subscribe(channel)
         }
-        function leaveChannel(channel) {
+        function leaveChannel(channel: string) {
             _.pull(channels, channel)
             channelRouter.removeListener(channel, messageListener)
-            sub.unsubscribe(channel)
+            subSocket.unsubscribe(channel)
         }
 
-        const deviceIsOwned = (channel) => user?.ownedChannels?.has(channel)
+        const deviceIsOwned = (channel: string) => user?.ownedChannels?.has(channel)
 
-        function trySendPush(args) {
+        function trySendPush(args: any[]) {
             if (deviceIsOwned(args[0])) {
-                return push.send(args)
+                return push!.send(args)
             }
         }
 
-        function createKeyHandler(Klass) {
-            return function(channel, data) {
+        function createKeyHandler(Klass: any) {
+            return function(channel: string, data: any) {
                 if (user?.ownedChannels?.has(channel)) {
-                    push.send([channel, wireutil.pack(Klass, {
+                    push!.send([channel, wireutil.pack(Klass, {
                         key: data.key
                     })])
                 }
             }
         }
-        let disconnectSocket
-        var messageListener = new WireRouter()
-            .on(UpdateAccessTokenMessage, function() {
+        let disconnectSocket: (reason?: boolean) => void
+        let messageListener = new WireRouter()
+            .on(UpdateAccessTokenMessage, function(channel: string, message: UpdateAccessTokenMessage) {
                 socket.emit('user.keys.accessToken.updated')
             })
-            .on(DeleteUserMessage, function() {
+            .on(DeleteUserMessage, function(channel: string, message: DeleteUserMessage) {
                 disconnectSocket(true)
             })
-            .on(DeviceChangeMessage, function(channel, message) {
-                if (user.groups.subscribed.indexOf(message.device.group.id) > -1) {
+            .on(DeviceChangeMessage, function(channel: string, message: DeviceChangeMessage) {
+                if (message.device && message.device.group && user.groups.subscribed.indexOf(message.device.group.id) > -1) {
                     socket.emit('device.change', {
                         important: true,
                         data: {
@@ -160,30 +237,30 @@ export default (async function(options) {
                         }
                     })
                 }
-                if (user.groups.subscribed.indexOf(message.device.group.origin) > -1 ||
-                user.groups.subscribed.indexOf(message.oldOriginGroupId) > -1) {
+                if (message.device && message.device.group && (user.groups.subscribed.indexOf(message.device.group.origin) > -1 ||
+                user.groups.subscribed.indexOf((message as any).oldOriginGroupId) > -1)) {
                     socket.emit('user.settings.devices.' + message.action, message)
                 }
             })
-            .on(UserChangeMessage, function(channel, message) {
+            .on(UserChangeMessage, function(channel: string, message: UserChangeMessage) {
                 Promise.map(message.targets, function(target) {
                     socket.emit('user.' + target + '.users.' + message.action, message)
                 })
             })
-            .on(GroupChangeMessage, function(channel, message) {
+            .on(GroupChangeMessage, function(channel: string, message: GroupChangeMessage) {
                 if (user.privilege === 'admin' ||
-                user.email === message.group.owner.email ||
-                !apiutil.isOriginGroup(message.group.class) &&
-                            (message.isChangedDates || message.isChangedClass || message.devices.length)) {
+                (message.group && message.group.owner && user.email === message.group.owner.email) ||
+                (message.group && !apiutil.isOriginGroup(message.group.class) &&
+                            ((message as any).isChangedDates || (message as any).isChangedClass || (message as any).devices.length))) {
                     socket.emit('user.settings.groups.' + message.action, message)
                 }
-                if (message.subscribers.indexOf(user.email) > -1) {
+                if ((message as any).subscribers && (message as any).subscribers.indexOf(user.email) > -1) {
                     socket.emit('user.view.groups.' + message.action, message)
                 }
             })
-            .on(DeviceGroupChangeMessage, function(channel, message) {
+            .on(DeviceGroupChangeMessage, function(channel: string, message: DeviceGroupChangeMessage) {
                 if (user.groups.subscribed.indexOf(message.id) > -1) {
-                    if (user.groups.subscribed.indexOf(message.group.id) > -1) {
+                    if (message.group && user.groups.subscribed.indexOf(message.group.id) > -1) {
                         socket.emit('device.updateGroupDevice', {
                             important: true,
                             data: {
@@ -196,13 +273,13 @@ export default (async function(options) {
                         socket.emit('device.removeGroupDevices', {important: true, devices: [message.serial]})
                     }
                 }
-                else if (user.groups.subscribed.indexOf(message.group.id) > -1) {
+                else if (message.group && user.groups.subscribed.indexOf(message.group.id) > -1) {
                     socket.emit('device.addGroupDevices', {important: true, devices: [message.serial]})
                 }
             })
-            .on(GroupUserChangeMessage, function(channel, message) {
+            .on(GroupUserChangeMessage, function(channel: string, message: GroupUserChangeMessage) {
                 if (message.users.indexOf(user.email) > -1) {
-                    if (message.isAdded) {
+                    if ((message as any).isAdded) {
                         user.groups.subscribed = _.union(user.groups.subscribed, [message.id])
                         if (message.devices.length) {
                             socket.emit('device.addGroupDevices', {important: true, devices: message.devices})
@@ -223,11 +300,11 @@ export default (async function(options) {
                     }
                 }
             })
-            .on(DeviceLogMessage, function(channel, message) {
+            .on(DeviceLogMessage, function(channel: string, message: DeviceLogMessage) {
                 io.emit('logcat.log', message)
             })
-            .on(DeviceIntroductionMessage, function(channel, message) {
-                if (message && message.group && user.groups.subscribed.indexOf(message.group.id) > -1) {
+            .on(DeviceIntroductionMessage, function(channel: string, message: DeviceIntroductionMessage) {
+                if (message) {
                     io.emit('device.add', {
                         important: true,
                         data: {
@@ -238,12 +315,12 @@ export default (async function(options) {
                             status: message.status,
                             ready: false,
                             reverseForwards: [],
-                            group: message.group
+                            group: (message as any).group
                         }
                     })
                 }
             })
-            .on(DeviceReadyMessage, function(channel, message) {
+            .on(DeviceReadyMessage, function(channel: string, message: DeviceReadyMessage) {
                 io.emit('device.change', {
                     important: true,
                     data: {
@@ -255,7 +332,7 @@ export default (async function(options) {
                     }
                 })
             })
-            .on(DevicePresentMessage, function(channel, message) {
+            .on(DevicePresentMessage, function(channel: string, message: DevicePresentMessage) {
                 io.emit('device.change', {
                     important: true,
                     data: {
@@ -264,7 +341,7 @@ export default (async function(options) {
                     }
                 })
             })
-            .on(DeviceAbsentMessage, function(channel, message) {
+            .on(DeviceAbsentMessage, function(channel: string, message: DeviceAbsentMessage) {
                 io.emit('device.remove', {
                     important: true,
                     data: {
@@ -274,7 +351,7 @@ export default (async function(options) {
                     }
                 })
             })
-            .on(InstalledApplications, function(channel, message, data) {
+            .on(InstalledApplications, function(channel: string, message: InstalledApplications, data: any) {
                 socket.emit('device.applications', {
                     important: true,
                     data: {
@@ -284,7 +361,7 @@ export default (async function(options) {
                 })
             })
             // @TODO refactore JoimGroupMessage route
-            .on(JoinGroupMessage, function(channel, message) {
+            .on(JoinGroupMessage, function(channel: string, message: JoinGroupMessage) {
                 AllModel.getInstalledApplications({serial: message.serial})
                     .then(applications => {
                         if (!user?.ownedChannels) {
@@ -292,9 +369,9 @@ export default (async function(options) {
                         }
 
                         if (message?.owner?.email === user?.email) {
-                            user.ownedChannels.add(applications.channel)
+                            if (applications) user.ownedChannels.add(applications.channel)
                         }
-                        else if (user.ownedChannels.has(applications.channel)) {
+                        else if (applications && user.ownedChannels.has(applications.channel)) {
                             user.ownedChannels.delete(applications.channel)
                         }
 
@@ -312,7 +389,7 @@ export default (async function(options) {
                             }, user)
                         })
                     })
-                    .catch(err => {
+                    .catch((err: any) => {
                         socket.emit('device.change', {
                             important: true,
                             data: datautil.applyOwner({
@@ -324,13 +401,13 @@ export default (async function(options) {
                         })
                     })
             })
-            .on(JoinGroupByAdbFingerprintMessage, function(channel, message) {
+            .on(JoinGroupByAdbFingerprintMessage, function(channel: string, message: JoinGroupByAdbFingerprintMessage) {
                 socket.emit('user.keys.adb.confirm', {
                     title: message.comment,
                     fingerprint: message.fingerprint
                 })
             })
-            .on(LeaveGroupMessage, function(channel, message) {
+            .on(LeaveGroupMessage, function(channel: string, message: LeaveGroupMessage) {
                 io.emit('device.change', {
                     important: true,
                     data: datautil.applyOwner({
@@ -340,33 +417,33 @@ export default (async function(options) {
                     }, user)
                 })
             })
-            .on(DeviceStatusMessage, function(channel, message) {
-                message.likelyLeaveReason = 'status_change'
+            .on(DeviceStatusMessage, function(channel: string, message: DeviceStatusMessage) {
+                (message as any).likelyLeaveReason = 'status_change'
                 io.emit('device.change', {
                     important: true,
                     data: message
                 })
             })
-            .on(DeviceIdentityMessage, function(channel, message) {
+            .on(DeviceIdentityMessage, function(channel: string, message: DeviceIdentityMessage) {
                 datautil.applyData(message)
                 io.emit('device.change', {
                     important: true,
                     data: message
                 })
             })
-            .on(TransactionProgressMessage, function(channel, message) {
+            .on(TransactionProgressMessage, function(channel: string, message: TransactionProgressMessage) {
                 socket.emit('tx.progress', channel.toString(), message)
             })
-            .on(TransactionDoneMessage, function(channel, message) {
+            .on(TransactionDoneMessage, function(channel: string, message: TransactionDoneMessage) {
                 socket.emit('tx.done', channel.toString(), message)
             })
-            .on(TransactionTreeMessage, function(channel, message) {
+            .on(TransactionTreeMessage, function(channel: string, message: TransactionTreeMessage) {
                 socket.emit('tx.tree', channel.toString(), message)
             })
-            .on(DeviceLogcatEntryMessage, function(channel, message) {
+            .on(DeviceLogcatEntryMessage, function(channel: string, message: DeviceLogcatEntryMessage) {
                 socket.emit('logcat.entry', message)
             })
-            .on(AirplaneModeEvent, function(channel, message) {
+            .on(AirplaneModeEvent, function(channel: string, message: AirplaneModeEvent) {
                 io.emit('device.change', {
                     important: true,
                     data: {
@@ -375,9 +452,9 @@ export default (async function(options) {
                     }
                 })
             })
-            .on(BatteryEvent, function(channel, message) {
-                var {serial} = message
-                delete message.serial
+            .on(BatteryEvent, function(channel: string, message: BatteryEvent) {
+                let {serial} = message
+                delete (message as any).serial
                 io.emit('device.change', {
                     important: false,
                     data: {
@@ -386,9 +463,9 @@ export default (async function(options) {
                     }
                 })
             })
-            .on(GetServicesAvailabilityMessage, function(channel, message) {
+            .on(GetServicesAvailabilityMessage, function(channel: string, message: GetServicesAvailabilityMessage) {
                 let serial = message.serial
-                delete message.serial
+                delete (message as any).serial
                 io.emit('device.change', {
                     important: true,
                     data: {
@@ -397,9 +474,9 @@ export default (async function(options) {
                     }
                 })
             })
-            .on(DeviceBrowserMessage, function(channel, message) {
-                var {serial} = message
-                delete message.serial
+            .on(DeviceBrowserMessage, function(channel: string, message: DeviceBrowserMessage) {
+                let {serial} = message
+                delete (message as any).serial
                 io.emit('device.change', {
                     important: true,
                     data: datautil.applyBrowsers({
@@ -408,9 +485,9 @@ export default (async function(options) {
                     })
                 })
             })
-            .on(ConnectivityEvent, function(channel, message) {
-                var {serial} = message
-                delete message.serial
+            .on(ConnectivityEvent, function(channel: string, message: ConnectivityEvent) {
+                let {serial} = message
+                delete (message as any).serial
                 io.emit('device.change', {
                     important: false,
                     data: {
@@ -419,9 +496,9 @@ export default (async function(options) {
                     }
                 })
             })
-            .on(PhoneStateEvent, function(channel, message) {
-                var {serial} = message
-                delete message.serial
+            .on(PhoneStateEvent, function(channel: string, message: PhoneStateEvent) {
+                let {serial} = message
+                delete (message as any).serial
                 io.emit('device.change', {
                     important: false,
                     data: {
@@ -430,7 +507,7 @@ export default (async function(options) {
                     }
                 })
             })
-            .on(RotationEvent, function(channel, message) {
+            .on(RotationEvent, function(channel: string, message: RotationEvent) {
                 socket.emit('device.change', {
                     important: false,
                     data: {
@@ -441,7 +518,7 @@ export default (async function(options) {
                     }
                 })
             })
-            .on(CapabilitiesMessage, function(channel, message) {
+            .on(CapabilitiesMessage, function(channel: string, message: CapabilitiesMessage) {
                 socket.emit('device.change', {
                     important: false,
                     data: {
@@ -453,7 +530,7 @@ export default (async function(options) {
                     }
                 })
             })
-            .on(ReverseForwardsEvent, function(channel, message) {
+            .on(ReverseForwardsEvent, function(channel: string, message: ReverseForwardsEvent) {
                 socket.emit('device.change', {
                     important: false,
                     data: {
@@ -462,14 +539,14 @@ export default (async function(options) {
                     }
                 })
             })
-            .on(TemporarilyUnavailableMessage, function(channel, message) {
+            .on(TemporarilyUnavailableMessage, function(channel: string, message: TemporarilyUnavailableMessage) {
                 socket.emit('temporarily-unavailable', {
                     data: {
-                        removeConnectUrl: message.removeConnectUrl
+                        removeConnectUrl: (message as any).removeConnectUrl
                     }
                 })
             })
-            .on(UpdateRemoteConnectUrl, function(channel, message) {
+            .on(UpdateRemoteConnectUrl, function(channel: string, message: UpdateRemoteConnectUrl) {
                 socket.emit('device.change', {
                     important: true,
                     data: {
@@ -543,9 +620,8 @@ export default (async function(options) {
                         })
                 })
                 .on('user.keys.adb.add', function(data) {
-                    // @ts-ignore
-                    return Adb.util.parsePublicKey(data.key)
-                        .then(function(key) {
+                    return (Adb.util as any).parsePublicKey(data.key)
+                        .then(function(key: any) {
                             return UserModel.lookupUsersByAdbKey(key.fingerprint)
                                 .then(function(keys) {
                                     return keys
@@ -571,10 +647,10 @@ export default (async function(options) {
                         .then(function() {
                             push.send([
                                 wireutil.global,
-                                wireutil.envelope(new wire.AdbKeysUpdatedMessage())
+                                wireutil.pack(AdbKeysUpdatedMessage, AdbKeysUpdatedMessage.create())
                             ])
                         })
-                        .catch(function(err) {
+                        .catch(function(err: any) {
                             socket.emit('user.keys.adb.error', {
                                 message: err.message
                             })
@@ -605,12 +681,14 @@ export default (async function(options) {
                         .then(function() {
                             push.send([
                                 user.group,
-                                wireutil.envelope(new wire.AdbKeysUpdatedMessage())
+                                wireutil.pack(AdbKeysUpdatedMessage, AdbKeysUpdatedMessage.create())
                             ])
                         })
-                        // @ts-ignore
-                        .catch(AllModel.DuplicateSecondaryIndexError, function() {
-                            // No-op
+                        .catch(function(err: any) {
+                            if (err instanceof AllModel.DuplicateSecondaryIndexError) {
+                                return
+                            }
+                            throw err
                         })
                 })
                 .on('user.keys.adb.remove', function(data) {
@@ -622,11 +700,11 @@ export default (async function(options) {
                 })
                 .on('shell.settings.execute', function(data) {
                     let command = data.command
-                    AllModel.loadDevices().then(devices => {
-                        devices.forEach(device => {
+                    AllModel.loadDevices().then((devices: any) => {
+                        devices.forEach((device: any) => {
                             push.send([
                                 device.channel,
-                                wireutil.envelope(new wire.ShellCommandMessage({
+                                wireutil.pack(ShellCommandMessage, ShellCommandMessage.create({
                                     command: command,
                                     timeout: 10000
                                 }))
@@ -647,61 +725,61 @@ export default (async function(options) {
                 .on('input.touchDown', function(channel, data) {
                     trySendPush([
                         channel,
-                        wireutil.envelope(new wire.TouchDownMessage(data.seq, data.contact, data.x, data.y, data.pressure))
+                        wireutil.pack(TouchDownMessage, TouchDownMessage.create({seq: data.seq, contact: data.contact, x: data.x, y: data.y, pressure: data.pressure}))
                     ])
                 })
                 .on('input.touchMove', function(channel, data) {
                     try {
                         trySendPush([
                             channel,
-                            wireutil.envelope(new wire.TouchMoveMessage(data.seq, data.contact, data.x, data.y, data.pressure))
+                            wireutil.pack(TouchMoveMessage, TouchMoveMessage.create({seq: data.seq, contact: data.contact, x: data.x, y: data.y, pressure: data.pressure}))
                         ])
                     }
                     catch (/** @type {any} */ err) {
                     // workaround for https://github.com/openstf/stf/issues/1180
-                        log.error('input.touchMove had an error', err.stack)
+                        log.error(`input.touchMove had an error: ${(err as any).stack}`)
                     }
                 })
                 .on('input.touchMoveIos', function(channel, data) {
                     trySendPush([
                         channel,
-                        wireutil.envelope(new wire.TouchMoveIosMessage(data.toX, data.toY, data.fromX, data.fromY, data.duration || 0))
+                        wireutil.pack(TouchMoveIosMessage, TouchMoveIosMessage.create({toX: data.toX, toY: data.toY, fromX: data.fromX, fromY: data.fromY, duration: data.duration || 0}))
                     ])
                 })
                 .on('tapDeviceTreeElement', function(channel, data) {
                     trySendPush([
                         channel,
-                        wireutil.envelope(new wire.TapDeviceTreeElement(data.label))
+                        wireutil.pack(TapDeviceTreeElement, TapDeviceTreeElement.create({label: data.label}))
                     ])
                 })
                 .on('input.touchUp', function(channel, data) {
                     trySendPush([
                         channel,
-                        wireutil.envelope(new wire.TouchUpMessage(data.seq, data.contact))
+                        wireutil.pack(TouchUpMessage, TouchUpMessage.create({seq: data.seq, contact: data.contact}))
                     ])
                 })
                 .on('input.touchCommit', function(channel, data) {
                     trySendPush([
                         channel,
-                        wireutil.envelope(new wire.TouchCommitMessage(data.seq))
+                        wireutil.pack(TouchCommitMessage, TouchCommitMessage.create({seq: data.seq}))
                     ])
                 })
                 .on('input.touchReset', function(channel, data) {
                     trySendPush([
                         channel,
-                        wireutil.envelope(new wire.TouchResetMessage(data.seq))
+                        wireutil.pack(TouchResetMessage, TouchResetMessage.create({seq: data.seq}))
                     ])
                 })
                 .on('input.gestureStart', function(channel, data) {
                     trySendPush([
                         channel,
-                        wireutil.envelope(new wire.GestureStartMessage(data.seq))
+                        wireutil.pack(GestureStartMessage, GestureStartMessage.create({seq: data.seq}))
                     ])
                 })
                 .on('input.gestureStop', function(channel, data) {
                     trySendPush([
                         channel,
-                        wireutil.envelope(new wire.GestureStopMessage(data.seq))
+                        wireutil.pack(GestureStopMessage, GestureStopMessage.create({seq: data.seq}))
                     ])
                 })
                 // Key events
@@ -711,19 +789,19 @@ export default (async function(options) {
                 .on('input.type', function(channel, data) {
                     trySendPush([
                         channel,
-                        wireutil.envelope(new wire.TypeMessage(data.text))
+                        wireutil.pack(TypeMessage, TypeMessage.create({text: data.text}))
                     ])
                 })
                 .on('display.rotate', function(channel, data) {
                     trySendPush([
                         channel,
-                        wireutil.envelope(new wire.RotateMessage(data.rotation))
+                        wireutil.pack(RotateMessage, RotateMessage.create({rotation: data.rotation}))
                     ])
                 })
                 .on('quality.change', function(channel, data) {
                     trySendPush([
                         channel,
-                        wireutil.envelope(new wire.ChangeQualityMessage(data.quality))
+                        wireutil.pack(ChangeQualityMessage, ChangeQualityMessage.create({quality: data.quality}))
                     ])
                 })
                 // Transactions
@@ -735,7 +813,7 @@ export default (async function(options) {
                     joinChannel(responseChannel)
                     push.send([
                         channel,
-                        wireutil.transaction(responseChannel, new wire.AirplaneSetMessage(data))
+                        wireutil.transaction(responseChannel, AirplaneSetMessage, AirplaneSetMessage.create(data))
                     ])
                 })
                 .on('clipboard.paste', function(channel, responseChannel, data) {
@@ -746,7 +824,7 @@ export default (async function(options) {
                     joinChannel(responseChannel)
                     push.send([
                         channel,
-                        wireutil.transaction(responseChannel, new wire.PasteMessage(data.text))
+                        wireutil.transaction(responseChannel, PasteMessage, PasteMessage.create({text: data.text}))
                     ])
                 })
                 .on('clipboard.copy', function(channel, responseChannel) {
@@ -757,7 +835,7 @@ export default (async function(options) {
                     joinChannel(responseChannel)
                     push.send([
                         channel,
-                        wireutil.transaction(responseChannel, new wire.CopyMessage())
+                        wireutil.transaction(responseChannel, CopyMessage, CopyMessage.create())
                     ])
                 })
                 .on('clipboard.copyIos', function(channel, responseChannel) {
@@ -768,13 +846,13 @@ export default (async function(options) {
                     joinChannel(responseChannel)
                     push.send([
                         channel,
-                        wireutil.transaction(responseChannel, new wire.CopyMessage())
+                        wireutil.transaction(responseChannel, CopyMessage, CopyMessage.create())
                     ])
                 })
                 .on('device.identify', function(channel, responseChannel) {
                     trySendPush([
                         channel,
-                        wireutil.transaction(responseChannel, new wire.PhysicalIdentifyMessage())
+                        wireutil.transaction(responseChannel, PhysicalIdentifyMessage, PhysicalIdentifyMessage.create())
                     ])
                 })
                 .on('device.reboot', function(channel, responseChannel) {
@@ -785,7 +863,7 @@ export default (async function(options) {
                     joinChannel(responseChannel)
                     push.send([
                         channel,
-                        wireutil.transaction(responseChannel, new wire.RebootMessage())
+                        wireutil.transaction(responseChannel, RebootMessage, RebootMessage.create())
                     ])
                 })
                 .on('device.rebootIos', function(channel, responseChannel) {
@@ -796,7 +874,7 @@ export default (async function(options) {
                     joinChannel(responseChannel)
                     push.send([
                         channel,
-                        wireutil.transaction(responseChannel, new wire.RebootMessage())
+                        wireutil.transaction(responseChannel, RebootMessage, RebootMessage.create())
                     ])
                 })
                 .on('account.check', function(channel, responseChannel, data) {
@@ -807,7 +885,7 @@ export default (async function(options) {
                     joinChannel(responseChannel)
                     push.send([
                         channel,
-                        wireutil.transaction(responseChannel, new wire.AccountCheckMessage(data))
+                        wireutil.transaction(responseChannel, AccountCheckMessage, AccountCheckMessage.create(data))
                     ])
                 })
                 .on('account.remove', function(channel, responseChannel, data) {
@@ -818,7 +896,7 @@ export default (async function(options) {
                     joinChannel(responseChannel)
                     push.send([
                         channel,
-                        wireutil.transaction(responseChannel, new wire.AccountRemoveMessage(data))
+                        wireutil.transaction(responseChannel, AccountRemoveMessage, AccountRemoveMessage.create(data))
                     ])
                 })
                 .on('account.addmenu', function(channel, responseChannel) {
@@ -829,7 +907,7 @@ export default (async function(options) {
                     joinChannel(responseChannel)
                     push.send([
                         channel,
-                        wireutil.transaction(responseChannel, new wire.AccountAddMenuMessage())
+                        wireutil.transaction(responseChannel, AccountAddMenuMessage, AccountAddMenuMessage.create())
                     ])
                 })
                 .on('account.add', function(channel, responseChannel, data) {
@@ -840,14 +918,14 @@ export default (async function(options) {
                     joinChannel(responseChannel)
                     push.send([
                         channel,
-                        wireutil.transaction(responseChannel, new wire.AccountAddMessage(data.user, data.password))
+                        wireutil.transaction(responseChannel, AccountAddMessage, AccountAddMessage.create({user: data.user, password: data.password}))
                     ])
                 })
                 .on('account.get', function(channel, responseChannel, data) {
                     joinChannel(responseChannel)
                     push.send([
                         channel,
-                        wireutil.transaction(responseChannel, new wire.AccountGetMessage(data))
+                        wireutil.transaction(responseChannel, AccountGetMessage, AccountGetMessage.create(data))
                     ])
                 })
                 .on('sd.status', function(channel, responseChannel) {
@@ -858,7 +936,7 @@ export default (async function(options) {
                     joinChannel(responseChannel)
                     push.send([
                         channel,
-                        wireutil.transaction(responseChannel, new wire.SdStatusMessage())
+                        wireutil.transaction(responseChannel, SdStatusMessage, SdStatusMessage.create())
                     ])
                 })
                 .on('ringer.set', function(channel, responseChannel, data) {
@@ -869,7 +947,7 @@ export default (async function(options) {
                     joinChannel(responseChannel)
                     push.send([
                         channel,
-                        wireutil.transaction(responseChannel, new wire.RingerSetMessage(data.mode))
+                        wireutil.transaction(responseChannel, RingerSetMessage, RingerSetMessage.create({mode: data.mode}))
                     ])
                 })
                 .on('ringer.get', function(channel, responseChannel) {
@@ -880,7 +958,7 @@ export default (async function(options) {
                     joinChannel(responseChannel)
                     push.send([
                         channel,
-                        wireutil.transaction(responseChannel, new wire.RingerGetMessage())
+                        wireutil.transaction(responseChannel, RingerGetMessage, RingerGetMessage.create())
                     ])
                 })
                 .on('wifi.set', function(channel, responseChannel, data) {
@@ -891,7 +969,7 @@ export default (async function(options) {
                     joinChannel(responseChannel)
                     push.send([
                         channel,
-                        wireutil.transaction(responseChannel, new wire.WifiSetEnabledMessage(data.enabled))
+                        wireutil.transaction(responseChannel, WifiSetEnabledMessage, WifiSetEnabledMessage.create({enabled: data.enabled}))
                     ])
                 })
                 .on('wifi.get', function(channel, responseChannel) {
@@ -902,7 +980,7 @@ export default (async function(options) {
                     joinChannel(responseChannel)
                     push.send([
                         channel,
-                        wireutil.transaction(responseChannel, new wire.WifiGetStatusMessage())
+                        wireutil.transaction(responseChannel, WifiGetStatusMessage, WifiGetStatusMessage.create())
                     ])
                 })
                 .on('bluetooth.set', function(channel, responseChannel, data) {
@@ -913,7 +991,7 @@ export default (async function(options) {
                     joinChannel(responseChannel)
                     push.send([
                         channel,
-                        wireutil.transaction(responseChannel, new wire.BluetoothSetEnabledMessage(data.enabled))
+                        wireutil.transaction(responseChannel, BluetoothSetEnabledMessage, BluetoothSetEnabledMessage.create({enabled: data.enabled}))
                     ])
                 })
                 .on('bluetooth.get', function(channel, responseChannel) {
@@ -924,7 +1002,7 @@ export default (async function(options) {
                     joinChannel(responseChannel)
                     push.send([
                         channel,
-                        wireutil.transaction(responseChannel, new wire.BluetoothGetStatusMessage())
+                        wireutil.transaction(responseChannel, BluetoothGetStatusMessage, BluetoothGetStatusMessage.create())
                     ])
                 })
                 .on('bluetooth.cleanBonds', function(channel, responseChannel) {
@@ -935,7 +1013,7 @@ export default (async function(options) {
                     joinChannel(responseChannel)
                     push.send([
                         channel,
-                        wireutil.transaction(responseChannel, new wire.BluetoothCleanBondedMessage())
+                        wireutil.transaction(responseChannel, BluetoothCleanBondedMessage, BluetoothCleanBondedMessage.create())
                     ])
                 })
                 .on('group.invite', async(channel, responseChannel, data) => {
@@ -943,27 +1021,26 @@ export default (async function(options) {
                     const keys = await UserModel.getUserAdbKeys(user.email)
                     push.send([
                         channel,
-                        wireutil.transaction(responseChannel, new wire.GroupMessage(
-                            new wire.OwnerMessage(user.email, user.name, user.group),
-                            data.timeout || null,
-                            wireutil.toDeviceRequirements(data.requirements),
-                            null,
-                            keys.map(key => key.fingerprint)
-                        ))
+                        wireutil.transaction(responseChannel, GroupMessage, GroupMessage.create({
+                            owner: OwnerMessage.create({email: user.email, name: user.name, group: user.group}),
+                            timeout: data.timeout || undefined,
+                            requirements: wireutil.toDeviceRequirements(data.requirements),
+                            keys: keys.map((key: any) => key.fingerprint)
+                        }))
                     ])
                 })
                 .on('group.kick', function(channel, responseChannel, data) {
                     joinChannel(responseChannel)
                     push.send([
                         channel,
-                        wireutil.transaction(responseChannel, new wire.UngroupMessage(wireutil.toDeviceRequirements(data.requirements)))
+                        wireutil.transaction(responseChannel, UngroupMessage, UngroupMessage.create({requirements: wireutil.toDeviceRequirements(data.requirements)}))
                     ])
                 })
                 .on('getTreeElementsIos', function(channel, responseChannel) {
                     joinChannel(responseChannel)
                     push.send([
                         channel,
-                        wireutil.transaction(responseChannel, new wire.GetIosTreeElements())
+                        wireutil.transaction(responseChannel, GetIosTreeElements, GetIosTreeElements.create())
                     ])
                 })
                 .on('tx.cleanup', function(channel) {
@@ -981,7 +1058,7 @@ export default (async function(options) {
                     joinChannel(responseChannel)
                     push.send([
                         channel,
-                        wireutil.transaction(responseChannel, new wire.ShellCommandMessage(data))
+                        wireutil.transaction(responseChannel, ShellCommandMessage, ShellCommandMessage.create(data))
                     ])
                 })
                 .on('shell.keepalive', function(channel, data) {
@@ -991,7 +1068,7 @@ export default (async function(options) {
 
                     push.send([
                         channel,
-                        wireutil.envelope(new wire.ShellKeepAliveMessage(data))
+                        wireutil.pack(ShellKeepAliveMessage, ShellKeepAliveMessage.create(data))
                     ])
                 })
                 .on('device.install', function(channel, responseChannel, data) {
@@ -1004,8 +1081,7 @@ export default (async function(options) {
                     joinChannel(responseChannel)
                     push.send([
                         channel,
-                        // @ts-ignore
-                        wireutil.transaction(responseChannel, new wire.InstallMessage(data.href, data.launch === true, isApi, JSON.stringify(data.manifest), installFlags, req.internalJwt))
+                        wireutil.transaction(responseChannel, InstallMessage, InstallMessage.create({href: data.href, launch: data.launch === true, isApi: isApi, manifest: JSON.stringify(data.manifest), installFlags: installFlags, jwt: req.internalJwt}))
                     ])
                 })
                 .on('device.installIos', function(channel, responseChannel, data) {
@@ -1017,8 +1093,7 @@ export default (async function(options) {
                     joinChannel(responseChannel)
                     push.send([
                         channel,
-                        // @ts-ignore
-                        wireutil.transaction(responseChannel, new wire.InstallMessage(data.href, data.launch === true, isApi, JSON.stringify(data.manifest), [], req.internalJwt))
+                        wireutil.transaction(responseChannel, InstallMessage, InstallMessage.create({href: data.href, launch: data.launch === true, isApi: isApi, manifest: JSON.stringify(data.manifest), jwt: req.internalJwt}))
                     ])
                 })
                 .on('device.uninstall', function(channel, responseChannel, data) {
@@ -1029,7 +1104,7 @@ export default (async function(options) {
                     joinChannel(responseChannel)
                     push.send([
                         channel,
-                        wireutil.transaction(responseChannel, new wire.UninstallMessage(data))
+                        wireutil.transaction(responseChannel, UninstallMessage, UninstallMessage.create(data))
                     ])
                 })
                 .on('device.uninstallIos', function(channel, responseChannel, data) {
@@ -1040,7 +1115,7 @@ export default (async function(options) {
                     joinChannel(responseChannel)
                     push.send([
                         channel,
-                        wireutil.envelope(new wire.UninstallIosMessage(data.packageName))
+                        wireutil.pack(UninstallIosMessage, UninstallIosMessage.create({packageName: data.packageName}))
                     ])
                 })
                 .on('device.launchApp', function(channel, responseChannel, data) {
@@ -1051,7 +1126,7 @@ export default (async function(options) {
                     joinChannel(responseChannel)
                     push.send([
                         channel,
-                        wireutil.transaction(responseChannel, new wire.LaunchDeviceApp(data.pkg))
+                        wireutil.transaction(responseChannel, LaunchDeviceApp, LaunchDeviceApp.create({pkg: data.pkg}))
                     ])
                 })
                 .on('device.getApps', _.debounce(async(channel, responseChannel) => {
@@ -1062,7 +1137,7 @@ export default (async function(options) {
                     joinChannel(responseChannel)
                     push.send([
                         channel,
-                        wireutil.transaction(responseChannel, new wire.GetInstalledApplications())
+                        wireutil.transaction(responseChannel, GetInstalledApplications, GetInstalledApplications.create())
                     ])
                 }, 500))
                 .on('app.kill', async(channel, responseChannel, data) => {
@@ -1075,9 +1150,8 @@ export default (async function(options) {
                         channel,
                         wireutil.transaction(
                             responseChannel,
-                            data?.force ?
-                                new wire.KillDeviceApp() :
-                                new wire.TerminateDeviceApp()
+                            data?.force ? KillDeviceApp : TerminateDeviceApp,
+                            data?.force ? KillDeviceApp.create() : TerminateDeviceApp.create()
                         )
                     ])
                 })
@@ -1089,7 +1163,7 @@ export default (async function(options) {
                     joinChannel(responseChannel)
                     push.send([
                         channel,
-                        wireutil.transaction(responseChannel, new wire.GetAppAssetsList())
+                        wireutil.transaction(responseChannel, GetAppAssetsList, GetAppAssetsList.create())
                     ])
                 })
                 .on('app.getAsset', async(channel, responseChannel, data) => {
@@ -1100,7 +1174,7 @@ export default (async function(options) {
                     joinChannel(responseChannel)
                     push.send([
                         channel,
-                        wireutil.transaction(responseChannel, new wire.GetAppAsset(data.url))
+                        wireutil.transaction(responseChannel, GetAppAsset, GetAppAsset.create({url: data.url}))
                     ])
                 })
                 .on('app.getAppHTML', async(channel, responseChannel) => {
@@ -1111,7 +1185,7 @@ export default (async function(options) {
                     joinChannel(responseChannel)
                     push.send([
                         channel,
-                        wireutil.transaction(responseChannel, new wire.GetAppHTML())
+                        wireutil.transaction(responseChannel, GetAppHTML, GetAppHTML.create())
                     ])
                 })
                 .on('app.getInspectServerUrl', async(channel, responseChannel) => {
@@ -1122,7 +1196,7 @@ export default (async function(options) {
                     joinChannel(responseChannel)
                     push.send([
                         channel,
-                        wireutil.transaction(responseChannel, new wire.GetAppInspectServerUrl())
+                        wireutil.transaction(responseChannel, GetAppInspectServerUrl, GetAppInspectServerUrl.create())
                     ])
                 })
                 .on('device.unlockDevice', function(channel, data) {
@@ -1132,7 +1206,7 @@ export default (async function(options) {
 
                     push.send([
                         channel,
-                        wireutil.envelope(new wire.UnlockDeviceMessage())
+                        wireutil.pack(UnlockDeviceMessage, UnlockDeviceMessage.create())
                     ])
                 })
                 .on('storage.upload', function(channel, responseChannel, data) {
@@ -1149,8 +1223,8 @@ export default (async function(options) {
                                 url: data.url
                             }
                         })
-                        .catch(function(err) {
-                            log.error('Storage upload had an error', err.stack)
+                        .catch(function(err: any) {
+                            log.error(`Storage upload had an error: ${err.stack}`)
                             leaveChannel(responseChannel)
                             socket.emit('tx.cancel', responseChannel, {
                                 success: false,
@@ -1165,7 +1239,7 @@ export default (async function(options) {
                     }
                     push.send([
                         channel,
-                        wireutil.transaction(responseChannel, new wire.ForwardTestMessage(data))
+                        wireutil.transaction(responseChannel, ForwardTestMessage, ForwardTestMessage.create(data))
                     ])
                 })
                 .on('forward.create', function(channel, responseChannel, data) {
@@ -1175,14 +1249,14 @@ export default (async function(options) {
                     joinChannel(responseChannel)
                     push.send([
                         channel,
-                        wireutil.transaction(responseChannel, new wire.ForwardCreateMessage(data))
+                        wireutil.transaction(responseChannel, ForwardCreateMessage, ForwardCreateMessage.create(data))
                     ])
                 })
                 .on('forward.remove', function(channel, responseChannel, data) {
                     joinChannel(responseChannel)
                     push.send([
                         channel,
-                        wireutil.transaction(responseChannel, new wire.ForwardRemoveMessage(data))
+                        wireutil.transaction(responseChannel, ForwardRemoveMessage, ForwardRemoveMessage.create(data))
                     ])
                 })
                 .on('logcat.start', function(channel, responseChannel, data) {
@@ -1194,7 +1268,7 @@ export default (async function(options) {
                     joinChannel(responseChannel)
                     push.send([
                         channel,
-                        wireutil.transaction(responseChannel, new wire.LogcatStartMessage(data))
+                        wireutil.transaction(responseChannel, LogcatStartMessage, LogcatStartMessage.create({filters: data.filters || []}))
                     ])
                 })
                 .on('logcat.startIos', function(channel, responseChannel, data) {
@@ -1205,7 +1279,7 @@ export default (async function(options) {
                     joinChannel(responseChannel)
                     push.send([
                         channel,
-                        wireutil.transaction(responseChannel, new wire.LogcatStartMessage(data))
+                        wireutil.transaction(responseChannel, LogcatStartMessage, LogcatStartMessage.create({filters: data.filters || []}))
                     ])
                 })
                 .on('logcat.stop', function(channel, responseChannel) {
@@ -1216,7 +1290,7 @@ export default (async function(options) {
                     joinChannel(responseChannel)
                     push.send([
                         channel,
-                        wireutil.transaction(responseChannel, new wire.LogcatStopMessage())
+                        wireutil.transaction(responseChannel, LogcatStopMessage, LogcatStopMessage.create())
                     ])
                 })
                 .on('logcat.stopIos', function(channel, responseChannel) {
@@ -1227,28 +1301,28 @@ export default (async function(options) {
                     joinChannel(responseChannel)
                     push.send([
                         channel,
-                        wireutil.transaction(responseChannel, new wire.LogcatStopMessage())
+                        wireutil.transaction(responseChannel, LogcatStopMessage, LogcatStopMessage.create())
                     ])
                 })
                 .on('connect.start', function(channel, responseChannel) {
                     joinChannel(responseChannel)
                     push.send([
                         channel,
-                        wireutil.transaction(responseChannel, new wire.ConnectStartMessage())
+                        wireutil.transaction(responseChannel, ConnectStartMessage, ConnectStartMessage.create())
                     ])
                 })
                 .on('connect.startIos', function(channel, responseChannel) {
                     joinChannel(responseChannel)
                     push.send([
                         channel,
-                        wireutil.transaction(responseChannel, new wire.ConnectStartMessage())
+                        wireutil.transaction(responseChannel, ConnectStartMessage, ConnectStartMessage.create())
                     ])
                 })
                 .on('connect.stop', function(channel, responseChannel) {
                     joinChannel(responseChannel)
                     push.send([
                         channel,
-                        wireutil.transaction(responseChannel, new wire.ConnectStopMessage())
+                        wireutil.transaction(responseChannel, ConnectStopMessage, ConnectStopMessage.create())
                     ])
                 })
                 .on('browser.open', function(channel, responseChannel, data) {
@@ -1259,7 +1333,7 @@ export default (async function(options) {
                     joinChannel(responseChannel)
                     push.send([
                         channel,
-                        wireutil.transaction(responseChannel, new wire.BrowserOpenMessage(data))
+                        wireutil.transaction(responseChannel, BrowserOpenMessage, BrowserOpenMessage.create(data))
                     ])
                 })
                 .on('browser.openIos', function(channel, responseChannel, data) {
@@ -1270,7 +1344,7 @@ export default (async function(options) {
                     joinChannel(responseChannel)
                     push.send([
                         channel,
-                        wireutil.transaction(responseChannel, new wire.BrowserOpenMessage(data))
+                        wireutil.transaction(responseChannel, BrowserOpenMessage, BrowserOpenMessage.create(data))
                     ])
                 })
                 .on('browser.clear', function(channel, responseChannel, data) {
@@ -1281,7 +1355,7 @@ export default (async function(options) {
                     joinChannel(responseChannel)
                     push.send([
                         channel,
-                        wireutil.transaction(responseChannel, new wire.BrowserClearMessage(data))
+                        wireutil.transaction(responseChannel, BrowserClearMessage, BrowserClearMessage.create(data))
                     ])
                 })
                 .on('store.open', function(channel, responseChannel) {
@@ -1292,7 +1366,7 @@ export default (async function(options) {
                     joinChannel(responseChannel)
                     push.send([
                         channel,
-                        wireutil.transaction(responseChannel, new wire.StoreOpenMessage())
+                        wireutil.transaction(responseChannel, StoreOpenMessage, StoreOpenMessage.create())
                     ])
                 })
                 .on('store.openIos', function(channel, responseChannel) {
@@ -1303,7 +1377,7 @@ export default (async function(options) {
                     joinChannel(responseChannel)
                     push.send([
                         channel,
-                        wireutil.transaction(responseChannel, new wire.StoreOpenMessage())
+                        wireutil.transaction(responseChannel, StoreOpenMessage, StoreOpenMessage.create())
                     ])
                 })
                 .on('settings.open', function(channel, responseChannel) {
@@ -1313,7 +1387,7 @@ export default (async function(options) {
 
                     push.send([
                         channel,
-                        wireutil.envelope(new wire.DashboardOpenMessage())
+                        wireutil.pack(DashboardOpenMessage, DashboardOpenMessage.create())
                     ])
                 })
                 .on('screen.capture', function(channel, responseChannel) {
@@ -1324,7 +1398,7 @@ export default (async function(options) {
                     joinChannel(responseChannel)
                     push.send([
                         channel,
-                        wireutil.transaction(responseChannel, new wire.ScreenCaptureMessage())
+                        wireutil.transaction(responseChannel, ScreenCaptureMessage, ScreenCaptureMessage.create({jwt: req.internalJwt || ''}))
                     ])
                 })
                 .on('screen.captureIos', function(channel, responseChannel) {
@@ -1335,15 +1409,14 @@ export default (async function(options) {
                     joinChannel(responseChannel)
                     push.send([
                         channel,
-                        wireutil.transaction(responseChannel, new wire.ScreenCaptureMessage())
+                        wireutil.transaction(responseChannel, ScreenCaptureMessage, ScreenCaptureMessage.create({jwt: req.internalJwt || ''}))
                     ])
                 })
                 .on('fs.retrieve', function(channel, responseChannel, data) {
                     joinChannel(responseChannel)
                     push.send([
                         channel,
-                        // @ts-ignore
-                        wireutil.transaction(responseChannel, new wire.FileSystemGetMessage(data.file, req.internalJwt))
+                        wireutil.transaction(responseChannel, FileSystemGetMessage, FileSystemGetMessage.create({file: data.file, jwt: req.internalJwt || ''}))
                     ])
                 })
                 .on('fs.list', function(channel, responseChannel, data) {
@@ -1354,7 +1427,7 @@ export default (async function(options) {
                     joinChannel(responseChannel)
                     push.send([
                         channel,
-                        wireutil.transaction(responseChannel, new wire.FileSystemListMessage(data))
+                        wireutil.transaction(responseChannel, FileSystemListMessage, FileSystemListMessage.create({dir: data.dir}))
                     ])
                 })
                 .on('fs.listIos', function(channel, responseChannel, data) {
@@ -1365,7 +1438,7 @@ export default (async function(options) {
                     joinChannel(responseChannel)
                     push.send([
                         channel,
-                        wireutil.transaction(responseChannel, new wire.FileSystemListMessage(data))
+                        wireutil.transaction(responseChannel, FileSystemListMessage, FileSystemListMessage.create({dir: data.dir}))
                     ])
                 })
                 .on('fs.retrieveIos', function(channel, responseChannel, data) {
@@ -1376,8 +1449,7 @@ export default (async function(options) {
                     joinChannel(responseChannel)
                     push.send([
                         channel,
-                        // @ts-ignore
-                        wireutil.transaction(responseChannel, new wire.FileSystemGetMessage(data.file, req.internalJwt))
+                        wireutil.transaction(responseChannel, FileSystemGetMessage, FileSystemGetMessage.create({file: data.file, jwt: req.internalJwt || ''}))
                     ])
                 })
                 .on('policy.accept', function(data) {
@@ -1389,16 +1461,16 @@ export default (async function(options) {
                 channelRouter.removeListener(wireutil.global, messageListener)
                 channels.forEach(function(channel) {
                     channelRouter.removeListener(channel, messageListener)
-                    sub.unsubscribe(channel)
+                    subSocket.unsubscribe(channel)
                 })
                 socket.disconnect(true)
             })
-            .catch(function(err) {
-                log.error('Client had an error, disconnecting due to probable loss of integrity', err.stack)
+            .catch(function(err: any) {
+                log.error(`Client had an error, disconnecting due to probable loss of integrity: ${err.stack}`)
             })
     })
     lifecycle.observe(function() {
-        [push, pushdev, sub, subdev].forEach(function(sock) {
+        [push!, pushdev!, sub!, subdev!].forEach(function(sock) {
             try {
                 sock.close()
             }
@@ -1408,5 +1480,5 @@ export default (async function(options) {
         })
     })
     server.listen(options.port)
-    log.info('Listening on port websockets %d', options.port)
+    log.info(`Listening on port websockets ${options.port}`)
 })

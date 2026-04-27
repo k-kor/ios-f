@@ -71,7 +71,7 @@ export const runTransaction = <T extends object>(channel: string, messageType: M
                 channelRouter.on(responseChannel, messageListener)
                 push.send([
                     channel,
-                    wireutil.tr(responseChannel, messageType, message)
+                    wireutil.transaction(responseChannel, messageType, message)
                 ])
             })
         }
@@ -115,7 +115,7 @@ export const runTransactionDev = <T extends object>(channel: string, messageType
 
                 push.send([
                     channel,
-                    wireutil.tr(responseChannel, messageType, message)
+                    wireutil.transaction(responseChannel, messageType, message)
                 ])
             })
         }

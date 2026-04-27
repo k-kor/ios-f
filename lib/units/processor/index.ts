@@ -52,7 +52,9 @@ import {
     DeviceTypeMessage,
     DeleteDevice,
     GetServicesAvailabilityMessage,
-    DeviceRegisteredMessage, GetPresentDevices, DeviceGetIsInOrigin, GetDeadDevices, DeviceIosIntroductionMessage
+    DeviceRegisteredMessage, GetPresentDevices, DeviceGetIsInOrigin, GetDeadDevices, DeviceIosIntroductionMessage,
+    AutoGroupMessage,
+    ProbeMessage
 } from '../../wire/wire.js'
 
 interface Options {
@@ -163,7 +165,7 @@ export default db.ensureConnectivity(async(options: Options) => {
         })
         .on(DeviceReadyMessage, async (channel, message, data) => {
             await dbapi.setDeviceReady(message.serial, message.channel)
-            devDealer.send([message.channel, wireutil.envelope(new wire.ProbeMessage())])
+            devDealer.send([message.channel, /*wireutil.envelope(new wire.ProbeMessage())*/ wireutil.pack(ProbeMessage, {}, message.channel)])
             appDealer.send([channel, data])
         })
         .on(JoinGroupByAdbFingerprintMessage, async (channel, message) => {
@@ -172,13 +174,17 @@ export default db.ensureConnectivity(async(options: Options) => {
                 if (user) {
                     devDealer.send([
                         channel,
-                        wireutil.envelope(new wire.AutoGroupMessage(new wire.OwnerMessage(user.email, user.name, user.group), message.fingerprint))
+                        wireutil.pack(AutoGroupMessage, {
+                            owner: {email: user.email, name: user.name, group: user.group},
+                            identifier: message.fingerprint
+                        }, channel)
                     ])
                     return
                 }
                 appDealer.send([
                     message.currentGroup,
-                    wireutil.envelope(new wire.JoinGroupByAdbFingerprintMessage(message.serial, message.fingerprint, message.comment))
+                    wireutil.pack(JoinGroupByAdbFingerprintMessage, {serial: message.serial, fingerprint: message.fingerprint, comment: message.comment}, message.currentGroup)
+                    // wireutil.envelope(new wire.JoinGroupByAdbFingerprintMessage(message.serial, message.fingerprint, message.comment))
                 ])
             } catch (err: any) {
                 log.error('Unable to lookup user by ADB fingerprint "%s": %s', message.fingerprint, err?.message)
@@ -190,14 +196,18 @@ export default db.ensureConnectivity(async(options: Options) => {
                 if (user) {
                     devDealer.send([
                         channel,
-                        wireutil.envelope(new wire.AutoGroupMessage(new wire.OwnerMessage(user.email, user.name, user.group), message.response))
+                        wireutil.pack(AutoGroupMessage, {
+                            owner: {email: user.email, name: user.name, group: user.group},
+                            identifier: message.response
+                        }, channel)
                     ])
                     return
                 }
 
                 appDealer.send([
                     message.currentGroup,
-                    wireutil.envelope(new wire.JoinGroupByVncAuthResponseMessage(message.serial, message.response))
+                    wireutil.pack(JoinGroupByVncAuthResponseMessage, {serial: message.serial, response: message.response}, message.currentGroup)
+                    // wireutil.envelope(new wire.JoinGroupByVncAuthResponseMessage(message.serial, message.response))
                 ])
             } catch (err: any) {
                 log.error('Unable to lookup user by VNC auth response "%s": %s', message.response, err?.message)

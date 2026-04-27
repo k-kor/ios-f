@@ -4,7 +4,6 @@ import group from '../../../base-device/plugins/group.js'
 import cdp, {CDPClient} from '../cdp/index.js'
 import wireutil from '../../../../wire/util.js'
 import logger from '../../../../util/logger.js'
-
 import syrup from '@devicefarmer/stf-syrup'
 import webSocketServer from 'ws'
 import _ from 'lodash'
