@@ -105,7 +105,7 @@
     "oboe": "2.1.5",
     "openid-client": "5.6.5",
     "packery": "1.4.3",
-    "passport": "0.6.0",
+    "passport": "0.7.0",
     "passport-oauth2": "1.7.0",
     "postman-request": "^2.88.1-postman.33",
     "promise-socket": "7.0.0",
