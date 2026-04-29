@@ -125,29 +125,27 @@ export default (async(options: Options) => {
 
     try {
         if (!await quickCheckWDA()) {
-            // await WDA.setupCaching()
-            // try {
-            //     await WDA.launch(options.provider)
-            // } catch {
-            //     WDA = new WebDriverAgent({
-            //         device: {udid: options.serial},
-            //         realDevice: !options.isSimulator,
-            //         wdaRemotePort: options.wdaPort,
-            //         wdaConnectionTimeout: 60_000,
-            //         wdaLaunchTimeout: 60_000,
-            //         prebuildWDA: true,
-            //         usePrebuiltWDA: false,
-            //         mjpegServerPort: options.mjpegPort,
-            //         usePreinstalledWDA: false,
-            //         allowProvisioningDeviceRegistration: true,
-            //         showXcodeLog: true,
-            //         updatedWDABundleId: 'com.kkoriev.WebDriverAgentRunner'
-            //     })
-            //     await WDA.setupCaching()
-            //     await WDA.launch(options.provider)
-            // }
             await WDA.setupCaching()
-            await WDA.launch(options.provider)
+            try {
+                await WDA.launch(options.provider)
+            } catch {
+                WDA = new WebDriverAgent({
+                    device: {udid: options.serial},
+                    realDevice: !options.isSimulator,
+                    wdaRemotePort: options.wdaPort,
+                    wdaConnectionTimeout: 60_000,
+                    wdaLaunchTimeout: 60_000,
+                    prebuildWDA: true,
+                    usePrebuiltWDA: false,
+                    mjpegServerPort: options.mjpegPort,
+                    usePreinstalledWDA: false,
+                    allowProvisioningDeviceRegistration: true,
+                    showXcodeLog: true,
+                    updatedWDABundleId: 'com.kkoriev.WebDriverAgentRunner'
+                })
+                await WDA.setupCaching()
+                await WDA.launch(options.provider)
+            }
         }
         await new Promise(r => setTimeout(r, 5000))
         await waitWDA()
